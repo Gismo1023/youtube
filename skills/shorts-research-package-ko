@@ -1,0 +1,74 @@
+# shorts-research-package-ko
+
+## A. 경쟁 분석: 무엇이 먹히는가
+
+조회수 절대값은 채널 크기를 보여줄 뿐이다. **그 채널 자신의 중앙값 대비 몇 배**가 아이디어의 힘이다.
+
+1. 사용자에게 경쟁 채널 3~5개를 받는다. 각 채널의 최근 쇼츠 **4개 이상**의 제목·조회수를 수집한다. 공개 페이지나 사용자가 붙여준 목록만 쓰고, 로그인 세션이나 사용자 계정 정보는 쓰지 않는다. 수집이 막히면 사용자에게 목록을 붙여달라고 한다.
+2. `[{"channel":..,"title":..,"views":..,"url":..}]` 형식의 JSON으로 저장하고, 아래 코드를 `swipe_ko.py`로 저장해 `python3 swipe_ko.py collected.json --min 2`로 실행한다.
+
+```python
+#!/usr/bin/env python3
+"""swipe_ko.py - 경쟁 채널 영상을 '자기 채널 중앙값 대비 몇 배'로 순위 매기고 제목 공식을 붙인다.
+사용: python3 swipe_ko.py collected.json [--min 2.0] [--json]
+입력: [{"channel":"채널명","title":"제목","views":412000,"url":"..."}, ...]  (채널당 4개 이상)
+조회수 절대값은 채널 크기를 보여줄 뿐이다. 중앙값 대비 배수가 '아이디어'의 힘이다.
+공식 분류는 제목 문구에 대한 판단일 뿐, 영상이 터진 원인에 대한 주장이 아니다.
+"""
+import json, re, statistics, sys
+
+FORMULAS = [
+ ("팩트체크·통념 깨기", r"사실|아닙니다|아니었|거짓|오해|착각|진실|몰랐던|없었"),
+ ("시간 착시·동시대", r"동시대|같은 시대|보다 .*가까|이미|그때|시대에"),
+ ("현대 매칭(조선판·로마판)", r"조선판|로마판|조선에도|옛날에도|시대에도|출산|월급|회사|세금|공무원|배달"),
+ ("숫자·랭킹", r"\d+\s?(가지|개|위|명|년|배|초)|TOP|top|베스트|순위"),
+ ("질문형", r"\?|왜|어떻게|누가|무엇|까요|나요"),
+ ("인물 비화", r"왕|황제|장군|대왕|여왕|의 비밀|의 진짜|취향|식성"),
+ ("극단·최초·최후", r"최초|최후|최악|가장|유일|마지막|처음"),
+]
+
+def classify(t):
+    hit = [n for n, p in FORMULAS if re.search(p, t)]
+    return " + ".join(hit[:2]) if hit else "미분류"
+
+def main():
+    a = sys.argv[1:]
+    if not a: print(__doc__); sys.exit(1)
+    lo = float(a[a.index("--min") + 1]) if "--min" in a else 1.5
+    rows = json.load(open(a[0], encoding="utf-8"))
+    by = {}
+    for r in rows: by.setdefault(r.get("channel", "?"), []).append(r)
+    out, thin = [], []
+    for ch, vids in by.items():
+        if len(vids) < 4: thin.append((ch, len(vids))); continue
+        med = statistics.median(float(v.get("views") or 0) for v in vids)
+        for v in vids:
+            m = float(v.get("views") or 0) / med if med else 0
+            if m >= lo:
+                out.append({"multiple": round(m, 1), "channel": ch, "title": v.get("title", ""),
+                            "views": int(v.get("views") or 0), "formula": classify(v.get("title", "")),
+                            "url": v.get("url", "")})
+    out.sort(key=lambda r: -r["multiple"])
+    if "--json" in a: print(json.dumps({"hits": out, "skipped": thin}, ensure_ascii=False, indent=1)); return
+    for r in out[:15]:
+        print(f"{r['multiple']:>5}배  {r['title']}  ({r['channel']}, {r['views']:,}회)\n        공식: {r['formula']}")
+    for ch, n in thin: print(f"※ 제외: {ch} (영상 {n}개, 최소 4개 필요)")
+    if not out: print(f"중앙값의 {lo}배를 넘은 영상이 없습니다.")
+
+if __name__ == "__main__": main()
+```
+
+3. 보고: 상위 5개(배수·공식), 그들이 공유하는 구조 1가지, 그리고 **이번 주 우리 채널이 실제로 만들 수 있는 것** 1~2개(우리 시리즈 3종 중 어디에 넣을지 포함). 공식 분류는 제목에 대한 판단이지 성공 원인 단정이 아니라고 밝힌다.
+
+## B. 패키징: 제목·캡션·설명·해시태그
+
+- **제목**: 40자 이내(모바일에서 잘리지 않게 핵심어를 앞 20자에). 화면 첫 자막과 같은 문장을 반복하지 말고 보완한다. 예) 화면 "닌텐도는 조선시대에 창업했습니다" / 제목 "1889년, 화투 가게였던 닌텐도"
+- 제목 후보 5개를 쓰고 history-shorts-script의 점수기로 순위를 매긴다(점수기가 있으면).
+- **캡션/설명 첫 줄**: 한 문장 요약 + 출처(예: 세종실록 8년). 둘째 줄: 댓글 유도 질문.
+- **해시태그**: 5~6개 = 넓은 태그 2(#역사 #역사상식) + 분야 1(#한국사 또는 #세계사) + 인물·사건 2 + 시리즈 1. #Shorts는 제목이나 설명에 1회.
+- **고정 댓글**: 다음 편 예고 또는 "다음 팩트체크 대상을 추천해 주세요".
+
+## 출력
+
+복사해서 바로 붙여넣을 수 있는 블록 하나(제목 / 설명 / 해시태그 / 고정 댓글)로 끝낸다. 업로드는 사용자가 한다.
+마지막 줄은 항상: **"이대로 올릴까요, 고칠까요?"**
