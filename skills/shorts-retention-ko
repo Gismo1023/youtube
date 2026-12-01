@@ -1,0 +1,90 @@
+# shorts-retention-ko
+
+20가지 문제를 나열하는 분석은 정작 중요한 1가지를 피하는 방법이다. 이 분석은 **고칠 것 1가지**로 끝난다.
+
+## 받을 자료
+
+1. **시청자 유지율 CSV**: 스튜디오 > 동영상 > 분석 > 참여도 > 시청자 유지율 그래프 > 다운로드.
+2. **스튜디오 숫자 3개** (CSV에 없음, 사용자에게 물어본다): '시청함 vs 스와이프함' 비율, 평균 시청 비율(%), 조회수.
+3. **대본** (가능하면): '시작-끝 문장' 형식으로 받으면 급락 지점에 어떤 문장이 나왔는지 알 수 있다.
+4. 수치를 지어내지 않는다. 없는 숫자는 물어보거나, 없이 분석한다.
+
+## 실행
+
+아래 코드를 `retention_ko.py`로 저장하고 `python3 retention_ko.py retention.csv --duration <초> --script script.txt`로 실행한다.
+
+```python
+#!/usr/bin/env python3
+"""retention_ko.py - 쇼츠 시청 유지율 CSV 분석기.
+사용: python3 retention_ko.py retention.csv --duration 21 [--script script.txt] [--json]
+CSV: 유튜브 스튜디오 > 동영상 > 분석 > 참여도 > 시청자 유지율 그래프 > 다운로드.
+  1열 = 위치(초 또는 %), 2열 = 시청 중 비율(%). 쇼츠는 반복 재생 때문에 100%를 넘을 수 있다.
+script.txt (선택): 한 줄에 '시작-끝 문장'  예) 0-2.8 클레오파트라는 ...
+보고 항목: 훅 이탈(첫 3초) / 급락 구간 Top 3(그때 나온 문장) / 중반 기울기 / 끝 유지율·루프 신호
+"""
+import csv, json, re, sys
+
+def load(path):
+    rows = []
+    with open(path, newline="", encoding="utf-8-sig", errors="replace") as fh:
+        for r in csv.reader(fh):
+            v = []
+            for c in r:
+                try: v.append(float(c.strip().replace("%", "").replace(",", "")))
+                except ValueError: pass
+            if len(v) >= 2: rows.append((v[0], v[1]))
+    return rows
+
+def main():
+    a = sys.argv[1:]
+    if not a: print(__doc__); sys.exit(1)
+    dur = float(a[a.index("--duration") + 1]) if "--duration" in a else None
+    lines = []
+    if "--script" in a:
+        for l in open(a[a.index("--script") + 1], encoding="utf-8"):
+            m = re.match(r"\s*([\d.]+)\s*-\s*([\d.]+)\s+(.+)", l)
+            if m: lines.append((float(m[1]), float(m[2]), m[3].strip()))
+    rows = load(a[0])
+    if len(rows) < 6: print("CSV에서 데이터 6개 이상을 읽지 못했습니다."); sys.exit(1)
+    pct = max(x for x, _ in rows) <= 100.5 and (dur or 0) < 100
+    sec = (lambda x: x / 100 * dur) if (pct and dur) else (lambda x: x)
+    if pct and not dur: print("※ 위치가 %라서 --duration(초)을 주면 초 단위로 보여줍니다.")
+    pts = [(sec(x), y) for x, y in rows]
+    start = pts[0][1]
+    h3 = min((y for x, y in pts if x <= 3.0), default=start)
+    drops = sorted(((pts[i-1][1] - pts[i][1]) / max(pts[i][0] - pts[i-1][0], 0.01), pts[i-1][0], pts[i][0],
+                    pts[i-1][1] - pts[i][1]) for i in range(1, len(pts)))[::-1]
+    cliffs = [d for d in drops if d[3] > 0 and d[1] > 3.0][:3]
+    mid = [p for p in pts if (pts[-1][0] * 0.25) <= p[0] <= (pts[-1][0] * 0.85)]
+    slope = (mid[0][1] - mid[-1][1]) / max(mid[-1][0] - mid[0][0], 0.01) if len(mid) > 1 else 0
+    end = pts[-1][1]
+    said = lambda t: next((s for b, e, s in lines if b <= t < e), "")
+    out = {"hook_drop_3s": round(start - h3, 1), "end_retention": round(end, 1),
+           "mid_slope_per_sec": round(slope, 2), "loop_signal": end >= 70,
+           "cliffs": [{"from_s": round(f, 1), "to_s": round(t, 1), "lost": round(l, 1), "line": said(f)}
+                      for _, f, t, l in cliffs]}
+    if "--json" in a: print(json.dumps(out, ensure_ascii=False, indent=1)); return
+    print(f"훅 이탈(0~3초): {out['hook_drop_3s']}%p  " + ("→ 양호" if out['hook_drop_3s'] < 20 else "→ 훅 교체 1순위"))
+    print(f"중반 기울기: 초당 {out['mid_slope_per_sec']}%p 하락")
+    print(f"끝 유지율: {out['end_retention']}%  " + ("→ 루프 신호 있음" if out['loop_signal'] else "→ 끝까지 못 감"))
+    for c in out["cliffs"]:
+        print(f"급락 {c['from_s']}~{c['to_s']}초: -{c['lost']}%p  {('« ' + c['line'] + ' »') if c['line'] else ''}")
+
+if __name__ == "__main__": main()
+```
+
+## 해석 기준 (경험치 — 채널 데이터가 30편 쌓이면 자체 기준선으로 교체)
+
+| 지표 | 양호 | 문제일 때 고칠 곳 |
+|---|---|---|
+| 시청함 vs 스와이프함 | 70% 이상 | 첫 프레임 자막, 첫 문장 |
+| 훅 이탈(0~3초) | 20%p 미만 | 첫 문장의 반전·앵커 (history-shorts-script 점수기로 재검토) |
+| 급락 구간 | 한 구간 -10%p 미만 | 그 시점 문장: 설명조·숫자 과다·화면 정지 여부 |
+| 끝 유지율 | 70% 이상 = 루프 신호 | 마지막 문장이 첫 문장으로 이어지는지 |
+| 평균 시청 비율 | 80~100% 이상 | 길이 단축(15~25초) |
+
+## 출력
+
+1. **So What**: 이 영상의 가장 큰 이탈 원인 1가지 (수치와 해당 문장 포함)
+2. **Now What**: 다음 편에 바꿀 것 1가지 + 수정 전/후 문장
+3. 여러 편을 받았다면 편별 비교 표(시리즈·길이·훅 유형별)로 이긴 패턴을 정리한다.
