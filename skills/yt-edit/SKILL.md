@@ -1,4 +1,3 @@
-a2feb2104981a375ffd4f87ee04f4f5344ac43c6---
 name: yt-edit
 description: >-
   Turn a raw recording's transcript into an edit decision list - dead air,
